@@ -110,3 +110,67 @@ def test_lldp_custom_tlv_yang_validation_failure(db):
     assert result.exit_code != 0
     assert "invalid" in result.output
     assert not db.cfgdb.get_table("LLDP_CUSTOM_TLV")
+
+
+def _global_custom_tlv(db, action, *names):
+    return CliRunner().invoke(lldp_config.lldp, ["global", "custom-tlv", action, *names], obj=db)
+
+
+def _port_custom_tlv(db, action, ifname, *names):
+    return CliRunner().invoke(lldp_config.lldp, ["port", "custom-tlv", action, ifname, *names], obj=db)
+
+
+@pytest.fixture
+def tlv_db(db):
+    for subtype, name in enumerate(("tlv1", "tlv2")):
+        db.cfgdb.set_entry("LLDP_CUSTOM_TLV", name, {"oui": "00:90:69", "oui_subtype": str(subtype)})
+    return db
+
+
+def test_lldp_global_custom_tlv(tlv_db):
+    tlv_db.cfgdb.set_entry("LLDP", "GLOBAL", {"hello_time": "20"})
+    assert _global_custom_tlv(tlv_db, "add", "tlv1", "tlv2").exit_code == 0
+    assert tlv_db.cfgdb.get_entry("LLDP", "GLOBAL") == {"hello_time": "20", "custom_tlvs": ["tlv1", "tlv2"]}
+
+    assert _global_custom_tlv(tlv_db, "delete", "tlv1", "tlv2").exit_code == 0
+    assert tlv_db.cfgdb.get_entry("LLDP", "GLOBAL") == {"hello_time": "20"}
+
+
+def test_lldp_port_custom_tlv(tlv_db):
+    assert _port_custom_tlv(tlv_db, "add", "Ethernet0", "tlv1").exit_code == 0
+    assert _port_custom_tlv(tlv_db, "add", "Ethernet0", "tlv2", "tlv1").exit_code == 0
+    assert tlv_db.cfgdb.get_entry("LLDP_PORT", "Ethernet0") == {"custom_tlvs": ["tlv1", "tlv2"]}
+
+    assert _port_custom_tlv(tlv_db, "delete", "Ethernet0", "tlv1").exit_code == 0
+    assert tlv_db.cfgdb.get_entry("LLDP_PORT", "Ethernet0") == {"custom_tlvs": ["tlv2"]}
+    assert _port_custom_tlv(tlv_db, "delete", "Ethernet0", "tlv2").exit_code == 0
+    assert "Ethernet0" not in tlv_db.cfgdb.get_table("LLDP_PORT")
+
+
+def test_lldp_port_custom_tlv_keeps_other_fields(tlv_db):
+    tlv_db.cfgdb.set_entry("LLDP_PORT", "Ethernet0", {"mode": "TRANSMIT"})
+    assert _port_custom_tlv(tlv_db, "add", "Ethernet0", "tlv1").exit_code == 0
+    assert tlv_db.cfgdb.get_entry("LLDP_PORT", "Ethernet0") == {"mode": "TRANSMIT", "custom_tlvs": ["tlv1"]}
+
+
+def test_lldp_custom_tlv_select_unknown(tlv_db):
+    for result in (_global_custom_tlv(tlv_db, "add", "nosuch"),
+                   _port_custom_tlv(tlv_db, "add", "Ethernet0", "tlv1", "nosuch")):
+        assert result.exit_code != 0
+        assert "nosuch does not exist" in result.output
+    assert not tlv_db.cfgdb.get_entry("LLDP_PORT", "Ethernet0")
+
+
+def test_lldp_custom_tlv_deselect_not_selected(tlv_db):
+    result = _port_custom_tlv(tlv_db, "delete", "Ethernet0", "tlv1")
+    assert result.exit_code != 0
+    assert "tlv1 is not configured on Ethernet0" in result.output
+
+
+def test_lldp_custom_tlv_delete_in_use(tlv_db):
+    _global_custom_tlv(tlv_db, "add", "tlv1")
+    _port_custom_tlv(tlv_db, "add", "Ethernet0", "tlv1")
+    result = CliRunner().invoke(lldp_config.lldp_custom_tlv_delete, ["tlv1"], obj=tlv_db)
+    assert result.exit_code != 0
+    assert "in use by: global, Ethernet0" in result.output
+    assert tlv_db.cfgdb.get_entry("LLDP_CUSTOM_TLV", "tlv1")

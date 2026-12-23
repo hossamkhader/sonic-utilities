@@ -9420,6 +9420,7 @@ This command displays the raw global LLDP configuration stored in `CONFIG_DB` (`
   Suppress System Capabilities TLV  false
   Enabled                           true
   Mode                              N/A
+  Custom TLVs                       site-id
   ```
 
 **show lldp port**
@@ -9434,10 +9435,10 @@ This command displays the per-port LLDP configuration stored in `CONFIG_DB` (`LL
 - Example:
   ```
   admin@sonic:~$ show lldp port
-  Interface    Enabled    Mode
-  -----------  ---------  -------
-  Ethernet0    false      N/A
-  Ethernet4    N/A        RECEIVE
+  Interface    Enabled    Mode     Custom TLVs
+  -----------  ---------  -------  -------------
+  Ethernet0    false      N/A      N/A
+  Ethernet4    N/A        RECEIVE  rack-id
   ```
 
 **show lldp statistics**
@@ -9490,7 +9491,7 @@ This command displays the effective LLDP configuration: the `LLDP|GLOBAL` settin
 
 **show lldp custom-tlv**
 
-This command displays the globally advertised organizationally specific TLVs from `CONFIG_DB` (`LLDP_CUSTOM_TLV`).
+This command displays the organizationally specific TLVs defined in `CONFIG_DB` (`LLDP_CUSTOM_TLV`) and where they are advertised: `global` for all ports, and the ports that select the TLV themselves.
 
 - Usage:
   ```
@@ -9500,9 +9501,10 @@ This command displays the globally advertised organizationally specific TLVs fro
 - Example:
   ```
   admin@sonic:~$ show lldp custom-tlv
-  Name           Type  OUI         Subtype  Value
-  -------------  ----  --------  ---------  ------------------------
-  vendor-serial  127   00:90:69          1  435530323133353130363530
+  Name       Type  OUI         Subtype  Value       Advertised On
+  -------  ------  --------  ---------  ----------  --------------------
+  rack-id     127  00:11:22          1  48656c6c6f  Ethernet0, Ethernet4
+  site-id     127  00:11:22          2  0a          global
   ```
 
 ### LLDP config commands
@@ -9572,7 +9574,9 @@ The options are `--enabled <true|false>` and `--mode <RECEIVE|TRANSMIT>`. Use `c
 
 **config lldp custom-tlv**
 
-This command advertises or removes a global organizationally specific TLV (`lldpcli configure lldp custom-tlv`). The OUI is three hex bytes. The subtype is 0-255. The value is optional hex. Adding an existing name replaces it. The configuration is validated against the `sonic-lldp` YANG model before it is written.
+This command defines or removes an organizationally specific TLV. The OUI is three hex bytes. The subtype is 0-255. The value is optional hex of at most 507 bytes. Adding an existing name replaces it. The configuration is validated against the `sonic-lldp` YANG model before it is written.
+
+A TLV is only advertised where it is selected: on all ports with `config lldp global custom-tlv`, or on a single port with `config lldp port custom-tlv`. A TLV that is selected cannot be deleted.
 
 - Usage:
   ```
@@ -9582,8 +9586,41 @@ This command advertises or removes a global organizationally specific TLV (`lldp
 
 - Example:
   ```
-  admin@sonic:~$ sudo config lldp custom-tlv add vendor-serial 00:90:69 1 435530323133353130363530
-  admin@sonic:~$ sudo config lldp custom-tlv delete vendor-serial
+  admin@sonic:~$ sudo config lldp custom-tlv add rack-id 00:11:22 1 48656c6c6f
+  admin@sonic:~$ sudo config lldp custom-tlv delete rack-id
+  ```
+
+**config lldp global custom-tlv**
+
+This command selects the custom TLVs that are advertised on all ports (`custom_tlvs` in `LLDP|GLOBAL`).
+
+- Usage:
+  ```
+  config lldp global custom-tlv add <name>...
+  config lldp global custom-tlv delete <name>...
+  ```
+
+- Example:
+  ```
+  admin@sonic:~$ sudo config lldp global custom-tlv add site-id
+  ```
+
+**config lldp port custom-tlv**
+
+This command selects the custom TLVs that are advertised on a port in addition to the global ones (`custom_tlvs` in `LLDP_PORT`). The `LLDP_PORT` entry is created when it does not exist. A port with only custom TLVs follows the global `enabled` and `mode` values.
+
+LLDP frames are limited by the MTU of the port. lldpd sends no LLDP frame at all when the TLVs do not fit.
+
+- Usage:
+  ```
+  config lldp port custom-tlv add <interface_name> <name>...
+  config lldp port custom-tlv delete <interface_name> <name>...
+  ```
+
+- Example:
+  ```
+  admin@sonic:~$ sudo config lldp port custom-tlv add Ethernet0 rack-id
+  admin@sonic:~$ sudo config lldp port custom-tlv delete Ethernet0 rack-id
   ```
 
 **config lldp reset**

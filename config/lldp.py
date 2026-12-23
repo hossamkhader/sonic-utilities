@@ -21,6 +21,7 @@ LLDP_TABLE = "LLDP"
 LLDP_GLOBAL_KEY = "GLOBAL"
 LLDP_PORT_TABLE = "LLDP_PORT"
 LLDP_CUSTOM_TLV_TABLE = "LLDP_CUSTOM_TLV"
+CUSTOM_TLVS_FIELD = "custom_tlvs"
 
 # "config lldp global unset" field names mapped to the LLDP|GLOBAL fields.
 LLDP_GLOBAL_FIELDS = {
@@ -236,6 +237,52 @@ def reset_all_validated(db):
         db.set_entry(table, key, None)
 
 
+def custom_tlv_users(cfg, name):
+    """ Return where a custom TLV is selected: 'global' and/or port names. """
+
+    users = []
+    if name in cfg.get(LLDP_TABLE, {}).get(LLDP_GLOBAL_KEY, {}).get(CUSTOM_TLVS_FIELD, []):
+        users.append("global")
+    users.extend(port for port, entry in cfg.get(LLDP_PORT_TABLE, {}).items()
+                 if name in entry.get(CUSTOM_TLVS_FIELD, []))
+    return users
+
+
+def select_custom_tlvs(db, table, key, names):
+    """ Add custom TLVs to the ones advertised by an LLDP|GLOBAL or LLDP_PORT
+    entry, creating the entry if needed. """
+
+    try:
+        cfg = db.cfgdb.get_config()
+        for name in names:
+            if name not in cfg.get(LLDP_CUSTOM_TLV_TABLE, {}):
+                raise Exception(f"Custom TLV {name} does not exist")
+        selected = cfg.get(table, {}).get(key, {}).get(CUSTOM_TLVS_FIELD, [])
+        update_entry_validated(db.cfgdb, table, key,
+                               {CUSTOM_TLVS_FIELD: list(dict.fromkeys([*selected, *names]))},
+                               create_if_not_exists=True)
+    except Exception as err:
+        exit_with_error(f"Error: {err}", fg="red")
+
+
+def deselect_custom_tlvs(db, table, key, names):
+    """ Remove custom TLVs from the ones advertised by an LLDP|GLOBAL or
+    LLDP_PORT entry. The entry is deleted when no field is left. """
+
+    try:
+        selected = db.cfgdb.get_config().get(table, {}).get(key, {}).get(CUSTOM_TLVS_FIELD, [])
+        for name in names:
+            if name not in selected:
+                raise Exception(f"Custom TLV {name} is not configured on {key}")
+        remaining = [name for name in selected if name not in names]
+        if remaining:
+            update_entry_validated(db.cfgdb, table, key, {CUSTOM_TLVS_FIELD: remaining})
+        else:
+            unset_entry_fields_validated(db.cfgdb, table, key, [CUSTOM_TLVS_FIELD])
+    except Exception as err:
+        exit_with_error(f"Error: {err}", fg="red")
+
+
 def update_global_field(db, field, value):
     """ Set a single field of LLDP|GLOBAL, creating the entry if needed. """
 
@@ -397,6 +444,31 @@ def lldp_global_reset(db):
         exit_with_error(f"Error: {err}", fg="red")
 
 
+@lldp_global.group(name="custom-tlv", cls=clicommon.AliasedGroup)
+def lldp_global_custom_tlv():
+    """Custom TLVs advertised on all ports"""
+
+    pass
+
+
+@lldp_global_custom_tlv.command(name="add")
+@click.argument("names", metavar="<name>...", nargs=-1, required=True)
+@clicommon.pass_db
+def lldp_global_custom_tlv_add(db, names):
+    """ Advertise custom TLVs on all ports. """
+
+    select_custom_tlvs(db, LLDP_TABLE, LLDP_GLOBAL_KEY, names)
+
+
+@lldp_global_custom_tlv.command(name="delete")
+@click.argument("names", metavar="<name>...", nargs=-1, required=True)
+@clicommon.pass_db
+def lldp_global_custom_tlv_delete(db, names):
+    """ Stop advertising custom TLVs on all ports. """
+
+    deselect_custom_tlvs(db, LLDP_TABLE, LLDP_GLOBAL_KEY, names)
+
+
 #
 # 'port' group ("config lldp port ...")
 #
@@ -483,6 +555,33 @@ The object is deleted when no field is left. """
         exit_with_error(f"Error: {err}", fg="red")
 
 
+@lldp_port.group(name="custom-tlv", cls=clicommon.AliasedGroup)
+def lldp_port_custom_tlv():
+    """Custom TLVs advertised on a port in addition to the global ones"""
+
+    pass
+
+
+@lldp_port_custom_tlv.command(name="add")
+@click.argument("ifname", metavar="<ifname>", required=True)
+@click.argument("names", metavar="<name>...", nargs=-1, required=True)
+@clicommon.pass_db
+def lldp_port_custom_tlv_add(db, ifname, names):
+    """ Advertise custom TLVs on a port. """
+
+    select_custom_tlvs(db, LLDP_PORT_TABLE, ifname, names)
+
+
+@lldp_port_custom_tlv.command(name="delete")
+@click.argument("ifname", metavar="<ifname>", required=True)
+@click.argument("names", metavar="<name>...", nargs=-1, required=True)
+@clicommon.pass_db
+def lldp_port_custom_tlv_delete(db, ifname, names):
+    """ Stop advertising custom TLVs on a port. """
+
+    deselect_custom_tlvs(db, LLDP_PORT_TABLE, ifname, names)
+
+
 #
 # 'custom-tlv' group ("config lldp custom-tlv ...")
 #
@@ -521,7 +620,7 @@ def normalize_hex_value(value):
 
 @lldp.group(name="custom-tlv", cls=clicommon.AliasedGroup)
 def lldp_custom_tlv():
-    """Advertise organizationally specific LLDP TLVs"""
+    """Define organizationally specific LLDP TLVs"""
 
     pass
 
@@ -533,7 +632,8 @@ def lldp_custom_tlv():
 @click.argument("value", metavar="[<hex-value>]", required=False)
 @clicommon.pass_db
 def lldp_custom_tlv_add(db, name, oui, subtype, value):
-    """ Add or replace a globally advertised custom TLV. """
+    """ Define or replace a custom TLV. It is advertised where it is selected with
+'config lldp global custom-tlv' or 'config lldp port custom-tlv'. """
 
     try:
         data = {
@@ -557,9 +657,12 @@ def lldp_custom_tlv_add(db, name, oui, subtype, value):
 @click.argument("name", metavar="<name>", required=True)
 @clicommon.pass_db
 def lldp_custom_tlv_delete(db, name):
-    """ Remove a globally advertised custom TLV. """
+    """ Remove a custom TLV that is not selected globally or on a port. """
 
     try:
+        users = custom_tlv_users(db.cfgdb.get_config(), name)
+        if users:
+            raise Exception(f"Custom TLV {name} is in use by: {', '.join(users)}")
         del_entry_validated(db.cfgdb, LLDP_CUSTOM_TLV_TABLE, name)
     except Exception as err:
         exit_with_error(f"Error: {err}", fg="red")
