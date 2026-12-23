@@ -1,5 +1,6 @@
 import pytest
 from click.testing import CliRunner
+from unittest.mock import patch
 
 from utilities_common.db import Db
 
@@ -188,11 +189,15 @@ def test_build_custom_tlv_display_rows():
     header, body = show_lldp.build_custom_tlv_display_rows({
         "vendor-serial": {"type": "127", "oui": "00:90:69", "oui_subtype": "1", "value": "aabb"},
         "no-value": {"oui": "00:11:22", "oui_subtype": "2"},
+    }, {"custom_tlvs": ["vendor-serial"]}, {
+        "Ethernet10": {"custom_tlvs": ["vendor-serial"]},
+        "Ethernet4": {"custom_tlvs": ["vendor-serial"]},
+        "Ethernet8": {"enabled": "false"},
     })
-    assert header == ["Name", "Type", "OUI", "Subtype", "Value"]
+    assert header == ["Name", "Type", "OUI", "Subtype", "Value", "Advertised On"]
     assert body == [
-        ["no-value", "127", "00:11:22", "2", "-"],
-        ["vendor-serial", "127", "00:90:69", "1", "aabb"],
+        ["no-value", "127", "00:11:22", "2", "-", "-"],
+        ["vendor-serial", "127", "00:90:69", "1", "aabb", "global, Ethernet4, Ethernet10"],
     ]
 
 
@@ -210,3 +215,22 @@ def test_show_lldp_custom_tlv_empty(db):
     result = CliRunner().invoke(show_lldp.lldp.commands["custom-tlv"], obj=db)
     assert result.exit_code == 0
     assert "No LLDP custom TLVs configured" in result.output
+
+
+def test_show_lldp_custom_tlv_selection(db):
+    db.cfgdb.set_entry("LLDP_CUSTOM_TLV", "rack-id", {"oui": "00:90:69", "oui_subtype": "1"})
+    db.cfgdb.set_entry("LLDP", "GLOBAL", {"custom_tlvs": ["rack-id"]})
+    db.cfgdb.set_entry("LLDP_PORT", "Ethernet0", {"custom_tlvs": ["rack-id"]})
+
+    result = CliRunner().invoke(show_lldp.lldp.commands["custom-tlv"], obj=db)
+    assert result.exit_code == 0
+    assert "global, Ethernet0" in result.output
+
+    with patch.object(show_lldp, "ConfigDBConnector", return_value=db.cfgdb):
+        result = CliRunner().invoke(show_lldp.lldp.commands["global"])
+        assert result.exit_code == 0
+        assert ["Custom", "TLVs", "rack-id"] in [line.split() for line in result.output.splitlines()]
+
+        result = CliRunner().invoke(show_lldp.lldp.commands["port"])
+        assert result.exit_code == 0
+        assert ["Ethernet0", "N/A", "N/A", "rack-id"] in [line.split() for line in result.output.splitlines()]

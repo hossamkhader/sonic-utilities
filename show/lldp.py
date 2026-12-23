@@ -76,18 +76,23 @@ def build_port_display_rows(global_entry, port_table):
     return header, body
 
 
-def build_custom_tlv_display_rows(table):
-    """Return header and rows for the advertised custom TLVs"""
-    header = ["Name", "Type", "OUI", "Subtype", "Value"]
+def build_custom_tlv_display_rows(table, global_entry=None, port_table=None):
+    """Return header and rows for the custom TLVs and where they are advertised"""
+    header = ["Name", "Type", "OUI", "Subtype", "Value", "Advertised On"]
+    global_names = (global_entry or {}).get("custom_tlvs", [])
+    port_table = port_table or {}
     body = []
     for name in natsorted(table.keys()):
         entry = table.get(name) or {}
+        users = ["global"] if name in global_names else []
+        users += [port for port in natsorted(port_table) if name in port_table[port].get("custom_tlvs", [])]
         body.append([
             name,
             entry.get("type", "127"),
             entry.get("oui", "-"),
             entry.get("oui_subtype", "-"),
             entry.get("value", "-") or "-",
+            ", ".join(users) or "-",
         ])
     return header, body
 
@@ -207,6 +212,7 @@ def lldp_global():
         ('mode', 'Mode'),
     ]
     body = [[label, entry.get(key, 'N/A')] for key, label in fields]
+    body.append(['Custom TLVs', ', '.join(entry.get('custom_tlvs', [])) or 'N/A'])
     click.echo(tabulate(body, header))
 
 
@@ -223,11 +229,12 @@ def lldp_port(interfacename):
         interfacename = _to_port_name(interfacename)
         table = {k: v for k, v in table.items() if k == interfacename}
 
-    header = ['Interface', 'Enabled', 'Mode']
+    header = ['Interface', 'Enabled', 'Mode', 'Custom TLVs']
     body = []
     for key in natsorted(table):
         entry = table[key]
-        body.append([key, entry.get('enabled', 'N/A'), entry.get('mode', 'N/A')])
+        body.append([key, entry.get('enabled', 'N/A'), entry.get('mode', 'N/A'),
+                     ', '.join(entry.get('custom_tlvs', [])) or 'N/A'])
     click.echo(tabulate(body, header))
 
 
@@ -250,12 +257,15 @@ def lldp_config(db):
 @lldp.command('custom-tlv')
 @clicommon.pass_db
 def lldp_custom_tlv(db):
-    """Show the advertised custom LLDP TLVs (LLDP_CUSTOM_TLV)"""
+    """Show the custom LLDP TLVs and where they are advertised"""
     table = db.cfgdb.get_table(LLDP_CUSTOM_TLV_TABLE)
     if not table:
         click.echo("No LLDP custom TLVs configured")
         return
-    header, body = build_custom_tlv_display_rows(table)
+    header, body = build_custom_tlv_display_rows(
+        table,
+        db.cfgdb.get_entry(LLDP_GLOBAL_TABLE, LLDP_GLOBAL_KEY),
+        db.cfgdb.get_table(LLDP_PORT_TABLE))
     click.echo(tabulate(body, headers=header, tablefmt="simple"))
 
 
